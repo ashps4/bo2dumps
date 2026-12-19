@@ -1,0 +1,79 @@
+name: Ghidra Full Auto-RE (BO2 PS4)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'binaries/**'
+      - 'scripts/**'
+      - '.github/workflows/ghidra-re.yml'
+
+jobs:
+  reverse-engineer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ['codmp', 'codzm']
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Ghidra
+        uses: antoniovazquezblanco/setup-ghidra@v2
+        with:
+          version: '11.3.2'
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Ghidra Project (${{ matrix.target }})
+        uses: actions/cache@v4
+        with:
+          path: ghidra_proj_${{ matrix.target }}
+          key: ghidra-11.3.2-${{ matrix.target }}-${{ hashFiles(format('binaries/{0}.elf', matrix.target)) }}
+
+      - name: Analyze ${{ matrix.target }}.elf with Ghidra Headless
+        env:
+          MAXMEM: 6G
+        run: |
+          ELF_PATH="./binaries/${{ matrix.target }}.elf"
+          PROJ_DIR="./ghidra_proj_${{ matrix.target }}"
+          PROJ_NAME="Proj_${{ matrix.target }}"
+          mkdir -p "$PROJ_DIR" "output/${{ matrix.target }}"
+
+          if [ ! -f "$ELF_PATH" ]; then
+            echo "ERROR: $ELF_PATH nicht gefunden!"
+            exit 1
+          fi
+
+          if [ -d "$PROJ_DIR/$PROJ_NAME.rep" ]; then
+            echo "=== Cached Ghidra Project gefunden -> Re-Run postScript ohne Re-Import ==="
+            "$GHIDRA_INSTALL_DIR/support/analyzeHeadless" "$PROJ_DIR" "$PROJ_NAME" \
+              -process "${{ matrix.target }}.elf" \
+              -noanalysis \
+              -scriptPath ./scripts \
+              -postScript auto_re_bo2.py
+          else
+            echo "=== Erst-Import & Full Analysis von $ELF_PATH ==="
+            "$GHIDRA_INSTALL_DIR/support/analyzeHeadless" "$PROJ_DIR" "$PROJ_NAME" \
+              -import "$ELF_PATH" \
+              -processor x86:LE:64:default \
+              -analysisTimeoutPerFile 3600 \
+              -scriptPath ./scripts \
+              -postScript auto_re_bo2.py
+          fi
+
+      - name: Upload RE Artifacts (${{ matrix.target }})
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bo2-re-${{ matrix.target }}
+          path: output/${{ matrix.target }}/
+          retention-days: 30
